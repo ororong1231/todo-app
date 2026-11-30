@@ -184,7 +184,7 @@ dialog h3{margin:0 0 12px;font-size:17px}
     </div>
     <div class="card">
       <h3>구글 캘린더 동기화</h3>
-      <p>앱에서 저장하면 몇 초 안에 구글 캘린더 '할 일' 캘린더에 반영돼요. 앱스 스크립트 웹 앱 주소와 동기화 키를 이 기기에 한 번 넣어 주세요.</p>
+      <p>앱에서 저장하면 몇 초 안에 구글 캘린더 '할 일' 캘린더에 반영돼요. 이 설정은 비공개 데이터 저장소에 저장돼서 모든 기기가 같이 써요.</p>
       <div class="field"><label for="gUrl">웹 앱 주소</label><input id="gUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></div>
       <div class="field"><label for="gKey">동기화 키</label><input id="gKey" type="password" autocomplete="off" spellcheck="false"></div>
       <div class="kv"><b>마지막 동기화</b><span id="gLast">-</span></div>
@@ -387,7 +387,11 @@ function mutate(fn, msg){
 }
 /* ---------- 구글 캘린더 동기화 신호 ---------- */
 let calTimer = null;
-function calSyncUrl(){ return cfg.syncUrl && cfg.syncKey ? cfg.syncUrl + (cfg.syncUrl.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(cfg.syncKey) : ''; }
+function syncConf(){
+  const s = (data && data.settings) || {};
+  return { url: cfg.syncUrl || s.calSyncUrl || '', key: cfg.syncKey || s.calSyncKey || '' };
+}
+function calSyncUrl(){ const c = syncConf(); return c.url && c.key ? c.url + (c.url.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(c.key) : ''; }
 function scheduleCalSync(){
   if (!calSyncUrl()) return;
   clearTimeout(calTimer);
@@ -510,8 +514,9 @@ function renderSettings(){
   $('#kvOwner').textContent = cfg.owner || '(없음)';
   $('#kvRepo').textContent = cfg.repo || '(없음)';
   $('#kvToken').textContent = cfg.token ? '저장됨 (' + cfg.token.slice(0, 11) + '…)' : '(없음)';
-  if (document.activeElement !== $('#gUrl')) $('#gUrl').value = cfg.syncUrl;
-  if (document.activeElement !== $('#gKey')) $('#gKey').value = cfg.syncKey;
+  const sc = syncConf();
+  if (document.activeElement !== $('#gUrl')) $('#gUrl').value = sc.url;
+  if (document.activeElement !== $('#gKey')) $('#gKey').value = sc.key;
   const last = store.get('todo.syncLast');
   if ($('#gLast').textContent === '-' && last) $('#gLast').textContent = new Date(last).toLocaleString('ko-KR');
 }
@@ -671,9 +676,14 @@ $('#cAdd').onclick = () => {
 $('#cReset').onclick = () => { ui.draftClients = null; $('#clientErr').textContent = ''; renderSettings(); };
 $('#cSave').onclick = saveClients;
 $('#gSave').onclick = () => {
-  cfg.syncUrl = $('#gUrl').value.trim(); cfg.syncKey = $('#gKey').value.trim();
-  store.set('todo.syncUrl', cfg.syncUrl); store.set('todo.syncKey', cfg.syncKey);
-  $('#gLast').textContent = '저장했어요.';
+  const url = $('#gUrl').value.trim(), key = $('#gKey').value.trim();
+  // 기기별 값은 비우고, 비공개 데이터 저장소에 저장해서 모든 기기가 같이 쓰게 함
+  cfg.syncUrl = ''; cfg.syncKey = ''; store.del('todo.syncUrl'); store.del('todo.syncKey');
+  const s = (data && data.settings) || {};
+  if (s.calSyncUrl !== url || s.calSyncKey !== key){
+    mutate(d => { d.settings = { ...(d.settings || {}), calSyncUrl: url, calSyncKey: key }; }, '캘린더 동기화 설정');
+  }
+  $('#gLast').textContent = '저장했어요. 모든 기기에 적용돼요.';
 };
 $('#gNow').onclick = () => { $('#gSave').onclick(); calSyncNow(); };
 $('#fKind').onchange = syncDueLabel;

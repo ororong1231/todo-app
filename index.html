@@ -183,6 +183,17 @@ dialog h3{margin:0 0 12px;font-size:17px}
       </div>
     </div>
     <div class="card">
+      <h3>구글 캘린더 동기화</h3>
+      <p>앱에서 저장하면 몇 초 안에 구글 캘린더 '할 일' 캘린더에 반영돼요. 앱스 스크립트 웹 앱 주소와 동기화 키를 이 기기에 한 번 넣어 주세요.</p>
+      <div class="field"><label for="gUrl">웹 앱 주소</label><input id="gUrl" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false"></div>
+      <div class="field"><label for="gKey">동기화 키</label><input id="gKey" type="password" autocomplete="off" spellcheck="false"></div>
+      <div class="kv"><b>마지막 동기화</b><span id="gLast">-</span></div>
+      <div class="actions">
+        <button class="btn" id="gSave">저장</button>
+        <button class="btn primary" id="gNow">지금 동기화</button>
+      </div>
+    </div>
+    <div class="card">
       <h3>아침 알림</h3>
       <p>매일 정해진 시간에 미완료 목록이 GitHub 알림 메일로 와요. 시간을 바꾸려면 Claude에게 "알림 시간을 7시로 바꿔줘"처럼 말해 주세요.</p>
       <div class="kv"><b>현재 시간</b><span id="alertTime">매일 오전 8:00 (한국 시간)</span></div>
@@ -272,7 +283,9 @@ const store = {
 const cfg = {
   owner: store.get('todo.owner') || '',
   repo: store.get('todo.repo') || 'todo-data',
-  token: store.get('todo.token') || ''
+  token: store.get('todo.token') || '',
+  syncUrl: store.get('todo.syncUrl') || '',
+  syncKey: store.get('todo.syncKey') || ''
 };
 let data = null;
 const ui = {
@@ -366,11 +379,39 @@ function mutate(fn, msg){
       const { d, sha } = await fetchRemote();
       fn(d); d.updatedAt = new Date().toISOString();
       const r = await gh('PUT', { message: msg, sha, content: b64enc(JSON.stringify(d, null, 2) + '\n') });
-      if (r.ok){ data = d; render(); setStatus('저장됨 · ' + nowTime()); return; }
+      if (r.ok){ data = d; render(); setStatus('저장됨 · ' + nowTime()); scheduleCalSync(); return; }
       if (r.status !== 409 && r.status !== 422) throw new Error('저장 실패 (' + r.status + ')');
     }
     throw new Error('다른 기기와 동시에 저장돼서 실패했어요.');
   }).catch(e => { showBanner(e.message + ' 새로고침 후 다시 시도해 주세요.'); setStatus(''); load(); });
+}
+/* ---------- 구글 캘린더 동기화 신호 ---------- */
+let calTimer = null;
+function calSyncUrl(){ return cfg.syncUrl && cfg.syncKey ? cfg.syncUrl + (cfg.syncUrl.includes('?') ? '&' : '?') + 'key=' + encodeURIComponent(cfg.syncKey) : ''; }
+function scheduleCalSync(){
+  if (!calSyncUrl()) return;
+  clearTimeout(calTimer);
+  calTimer = setTimeout(() => {
+    fetch(calSyncUrl(), { mode:'no-cors', cache:'no-store' })
+      .then(() => { store.set('todo.syncLast', new Date().toISOString()); setStatus('저장됨 · 캘린더 반영 요청 · ' + nowTime()); })
+      .catch(() => {});
+  }, 1500);
+}
+async function calSyncNow(){
+  if (!calSyncUrl()){ $('#gLast').textContent = '웹 앱 주소와 키를 먼저 저장해 주세요.'; return; }
+  $('#gLast').textContent = '동기화 중…';
+  try {
+    const r = await fetch(calSyncUrl(), { cache:'no-store' });
+    const t = await r.text();
+    let j = null; try { j = JSON.parse(t); } catch(e){}
+    if (j && j.ok){
+      store.set('todo.syncLast', j.at);
+      $('#gLast').textContent = `${nowTime()} · 추가 ${j.created} · 수정 ${j.updated} · 삭제 ${j.deleted}`;
+    } else $('#gLast').textContent = t === 'forbidden' ? '동기화 키가 맞지 않아요.' : '응답을 확인하지 못했어요: ' + t.slice(0, 80);
+  } catch (e){
+    fetch(calSyncUrl(), { mode:'no-cors' }).catch(() => {});
+    $('#gLast').textContent = '요청은 보냈어요. 잠시 뒤 구글 캘린더를 확인해 주세요.';
+  }
 }
 function showBanner(msg){
   $('#banner').innerHTML = `<div class="banner">${esc(msg || '처음 사용하시면 설정 탭에서 GitHub 저장소를 연결해 주세요.')}</div>`;
@@ -469,6 +510,10 @@ function renderSettings(){
   $('#kvOwner').textContent = cfg.owner || '(없음)';
   $('#kvRepo').textContent = cfg.repo || '(없음)';
   $('#kvToken').textContent = cfg.token ? '저장됨 (' + cfg.token.slice(0, 11) + '…)' : '(없음)';
+  if (document.activeElement !== $('#gUrl')) $('#gUrl').value = cfg.syncUrl;
+  if (document.activeElement !== $('#gKey')) $('#gKey').value = cfg.syncKey;
+  const last = store.get('todo.syncLast');
+  if ($('#gLast').textContent === '-' && last) $('#gLast').textContent = new Date(last).toLocaleString('ko-KR');
 }
 function saveClients(){
   const rows = ui.draftClients.map(c => ({ ...c, code: String(c.code).trim(), name: String(c.name).trim() }));
@@ -625,6 +670,12 @@ $('#cAdd').onclick = () => {
 };
 $('#cReset').onclick = () => { ui.draftClients = null; $('#clientErr').textContent = ''; renderSettings(); };
 $('#cSave').onclick = saveClients;
+$('#gSave').onclick = () => {
+  cfg.syncUrl = $('#gUrl').value.trim(); cfg.syncKey = $('#gKey').value.trim();
+  store.set('todo.syncUrl', cfg.syncUrl); store.set('todo.syncKey', cfg.syncKey);
+  $('#gLast').textContent = '저장했어요.';
+};
+$('#gNow').onclick = () => { $('#gSave').onclick(); calSyncNow(); };
 $('#fKind').onchange = syncDueLabel;
 $('#formTask').addEventListener('submit', e => { e.preventDefault(); saveTask(); $('#dlgTask').close(); });
 $('#btnCancel').onclick = () => $('#dlgTask').close();
